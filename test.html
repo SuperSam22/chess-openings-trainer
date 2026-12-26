@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="uk"><meta charset="utf-8"><title>Тести тренажера</title>
 <pre id="out">Перевіряю…</pre>
-<script src="chess.js"></script><script src="data.js"></script><script src="srs.js"></script>
+<script src="chess.js"></script><script src="data.js"></script><script src="good.js"></script><script src="srs.js"></script>
 <script>
 const out = document.getElementById('out');
 window.onerror = msg => { out.textContent = 'ПОМИЛКА: ' + msg; };
@@ -21,7 +21,7 @@ assert.equal(perft(fen('8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8', ''), 4), 43238);
 assert.equal(perft(fen('rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R', 'KQ'), 3), 62379);
 
 // Дебюти: усі ходи можливі й пояснені, id унікальні, відповідь користувача однозначна.
-const ids = new Set();
+const ids = new Set(), used = new Set();
 for (const o of OPENINGS) {
   const answer = {};
   for (const l of [...o.lines, ...o.traps]) {
@@ -30,13 +30,20 @@ for (const o of OPENINGS) {
     assert(l.moves.every(m => m[1]), l.id);
     if (l.avoid) continue;
     l.moves.forEach(([san], i) => {
-      if (i < (l.from || 0) || pos[i].white !== (o.side === 'w')) return;
+      if (pos[i].white !== (o.side === 'w')) return;
       const key = JSON.stringify(pos[i]);
+      if (l.instead && answer[key] && answer[key] !== san) return;
+      const path = l.moves.slice(0, i).map(m => m[0]).join(' '), good = GOOD[path] || [];
+      used.add(path);
+      assert(!good.includes(san), `${l.id}: хід лінії ${san} записано як альтернативу`);
+      good.forEach(g => assert(Chess.moves(pos[i]).some(m => Chess.san(pos[i], m) === g), `${path}: неможливий хід ${g}`));
       assert.equal(answer[key] ??= san, san, `${l.id}: різні відповіді в одній позиції`);
     });
     if (l.from) assert.equal(pos[l.from].white, o.side === 'w', l.id);
   }
 }
+
+for (const p in GOOD) assert(used.has(p), `good.js: немає такої позиції: ${p}`);
 
 // Повторення.
 const r = Srs.fresh();
@@ -48,5 +55,13 @@ Srs.record(r, false, 105); assert.deepEqual([r.box, r.due, Srs.status(r)], [0, 1
 const p = { a: { runs: 1, box: 2, due: 5 }, b: { runs: 1, box: 0, due: 5 }, c: { runs: 1, box: 1, due: 9 } };
 assert.deepEqual(Srs.due(p, ['a', 'b', 'c', 'd'], 5), ['b', 'a']);
 assert.deepEqual(Srs.due(p, ['a', 'b', 'c', 'd'], 5, 'b'), ['a', 'b']);
+// Вибір: слабка лінія (вага 5) випадає частіше за вивчену (вага 1).
+const q = { a: { runs: 1, box: 5 }, b: { runs: 1, box: 0 } };
+assert.deepEqual([0, 0.1, 0.2, 0.99].map(x => Srs.pick(q, ['a', 'b'], x)), ['a', 'a', 'b', 'b']);
+// Слабкі ходи: помилка додає, правильні відповіді прибирають.
+const wk = Srs.fresh();
+Srs.mark(wk, 4, true); assert.equal(wk.weak, undefined);
+Srs.mark(wk, 4, false); Srs.mark(wk, 4, true); assert.equal(wk.weak[4], 1);
+Srs.mark(wk, 4, true); assert.deepEqual(wk.weak, {});
 out.textContent = `OK: ${ids.size} ліній і пасток`;
 </script></html>

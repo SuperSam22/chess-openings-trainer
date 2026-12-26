@@ -19,36 +19,65 @@ const ITEMS = OPENINGS.flatMap(o => [
 const byId = id => ITEMS.find(i => i.id === id);
 const TRAINABLE = ITEMS.filter(i => !i.avoid).map(i => i.id);
 
+// Спільні перші ходи кількох ліній — це один хід користувача: його слабкість пишемо в першу з них.
+const path = (item, ply) => item.moves.slice(0, ply).map(m => m[0]).join(' ');
+const home = (item, ply) => item.trap ? item.id
+  : ITEMS.find(i => !i.trap && i.opening.side === item.opening.side && path(i, ply) === path(item, ply)).id;
+
 // --- Збереження ---
+// Кожна лінія має свій ключ: одне значення у хмарі Telegram обмежене 4096 символами.
+// KEY — старий спільний запис. Лише читаємо його, щоб не втратити прогрес із першої версії.
 const tg = window.Telegram?.WebApp;
 const cloud = tg?.initData && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
 let progress = {};
 
-function load() {
-  if (!cloud) return Promise.resolve(JSON.parse(localStorage.getItem(KEY) || '{}'));
-  return new Promise((ok, fail) => cloud.getItem(KEY, (err, v) => {
-    if (err) return fail(new Error(err));
-    try { ok(JSON.parse(v || '{}')); } catch (e) { fail(e); }
-  }));
+const keyOf = id => 'p_' + id;
+
+async function load() {
+  const keys = [KEY, ...TRAINABLE.map(keyOf)];
+  const saved = cloud
+    ? await new Promise((ok, fail) => cloud.getItems(keys, (err, v) => err ? fail(new Error(err)) : ok(v)))
+    : Object.fromEntries(keys.map(k => [k, localStorage.getItem(k)]));
+  const all = JSON.parse(saved[KEY] || '{}');
+  for (const id of TRAINABLE) if (saved[keyOf(id)]) all[id] = JSON.parse(saved[keyOf(id)]);
+  return all;
 }
-// shortcut: останній запис перемагає; якщо тренуватися одночасно на двох пристроях, зберігайте кожну лінію окремим ключем.
+
+const changed = new Set();
 function save() {
-  const failed = () => { $('live').textContent = ''; alert('Не вдалося зберегти прогрес. Перевірте з’єднання.'); };
-  try {
-    const text = JSON.stringify(progress);
-    if (cloud) cloud.setItem(KEY, text, err => { if (err) failed(); });
-    else localStorage.setItem(KEY, text);
-  } catch { failed(); }
+  let told = false;
+  const failed = id => {
+    changed.add(id); // спробуємо ще раз під час наступного збереження
+    if (!told) { told = true; alert('Не вдалося зберегти прогрес. Перевірте з’єднання.'); }
+  };
+  const ids = [...changed];
+  changed.clear();
+  for (const id of ids) {
+    const text = JSON.stringify(progress[id]);
+    try {
+      if (cloud) cloud.setItem(keyOf(id), text, err => { if (err) failed(id); });
+      else localStorage.setItem(keyOf(id), text);
+    } catch { failed(id); }
+  }
 }
 
 // --- Списки ---
 let tab = 'study', S = null;
-const rec = id => progress[id] ??= Srs.fresh();
+// Запис для зміни: його буде збережено наступним save().
+const rec = id => { changed.add(id); return progress[id] ??= Srs.fresh(); };
 const tag = id => { const s = Srs.status(progress[id]); return `<span class="tag ${s}">${STATUS[s]}</span>`; };
 const row = (act, id, title, sub, right = '') =>
   `<button class="row" data-act="${act}" data-id="${id}"><span>${title}${sub ? `<small>${sub}</small>` : ''}</span>${right}</button>`;
 const dueNow = last => Srs.due(progress, TRAINABLE, Srs.today(), last);
 const percent = r => r?.total ? Math.round(100 * r.good / r.total) + '% правильних ходів' : 'ще не тренували';
+
+function weakList() {
+  const list = TRAINABLE.flatMap(id => Object.entries(progress[id]?.weak || {}).map(([ply, n]) => ({ item: byId(id), ply: +ply, n })))
+    .sort((a, b) => b.n - a.n).slice(0, 5);
+  if (!list.length) return '';
+  return '<h2>Слабкі ходи</h2><p class="muted">Тут ви помилялися. Хід зникне, коли кілька разів зіграєте його правильно.</p>' +
+    list.map(({ item, ply }) => row('practice', item.id, label(ply, item), ply ? `Після ${label(ply - 1, item)}. ${item.name}` : item.opening.name)).join('');
+}
 
 const PAGES = {
   study: () => `<h1>Вивчення</h1><p class="muted">Пройдіть лінію хід за ходом і дізнайтеся, навіщо кожен хід.</p>` +
@@ -57,7 +86,7 @@ const PAGES = {
 
   practice: () => `<h1>Практика</h1><p class="muted">Ви ходите самі, тренажер відповідає за суперника.</p>` +
     OPENINGS.map(o => `<h2>${o.name}</h2>` +
-      row('random', o.id, 'Випадкова лінія', 'Суперник сам обере варіант') +
+      row('random', o.id, 'Випадкова лінія', 'Слабкі й нові лінії випадають частіше') +
       o.lines.map(l => row('practice', l.id, l.name, percent(progress[l.id]), tag(l.id))).join('')).join(''),
 
   review: () => {
@@ -74,7 +103,7 @@ const PAGES = {
 
   traps: () => `<h1>Пастки</h1><p class="muted">Типові помилки в дебюті: як покарати за них і як не попастися.</p>` +
     OPENINGS.filter(o => o.traps.length).map(o => `<h2>${o.name}</h2>` + o.traps.map(t =>
-      row('study', t.id, t.name, t.avoid ? 'Не попадіться самі' : 'Покарайте суперника', t.avoid ? '' : tag(t.id))).join('')).join(''),
+      row('study', t.id, t.name, t.avoid ? 'Не попадіться самі' : 'Покарайте суперника' + (t.instead ? `. Інший варіант: ${t.instead}` : ''), t.avoid ? '' : tag(t.id))).join('')).join(''),
 
   stats: () => {
     const n = { new: 0, learning: 0, known: 0 };
@@ -88,7 +117,7 @@ const PAGES = {
       <div class="totals"><div><span class="big">${n.known} з ${all}</span><br><span class="muted">ліній і пасток знаєте</span></div>
       <div><span class="big">${total ? Math.round(100 * good / total) + '%' : '—'}</span><br><span class="muted">правильних ходів</span></div></div>
       <div class="bar" aria-hidden="true">${w('known')}${w('learning')}</div>
-      <p class="muted" style="margin-top:8px">Знаю: ${n.known}. Вчу: ${n.learning}. Нові: ${n.new}. «Знаю» — це три чисті проходження у свій день.</p>` +
+      <p class="muted" style="margin-top:8px">Знаю: ${n.known}. Вчу: ${n.learning}. Нові: ${n.new}. «Знаю» — це три чисті проходження у свій день.</p>` + weakList() +
       OPENINGS.map(o => `<h2>${o.name}</h2>` + ITEMS.filter(i => i.opening === o && !i.avoid)
         .map(i => row(i.trap ? 'study' : 'practice', i.id, i.name, percent(progress[i.id]), tag(i.id))).join('')).join('');
   },
@@ -109,7 +138,7 @@ function showTab(t) {
 function open(id, mode, from = 'list') {
   const item = byId(id), start = mode === 'practice' ? item.from || 0 : 0;
   S = {
-    item, mode, from, ply: start, sel: null, tried: null, missed: false, failed: false, note: '',
+    item, mode, from, ply: start, sel: null, tried: null, missed: false, shown: false, failed: false, note: '',
     ...Chess.replay(item.moves.map(m => m[0])),
   };
   $('tabs').hidden = true;
@@ -122,7 +151,7 @@ function open(id, mode, from = 'list') {
   scrollTo(0, 0);
 }
 
-const label = i => `${(i >> 1) + 1}${i % 2 ? '…' : '.'}${S.item.moves[i][0]}`;
+const label = (i, item = S.item) => `${(i >> 1) + 1}${i % 2 ? '…' : '.'}${item.moves[i][0]}`;
 const finished = () => S.ply === S.item.moves.length;
 const myTurn = () => S.mode === 'practice' && !finished() && S.pos[S.ply].white === (S.item.opening.side === 'w');
 
@@ -145,7 +174,8 @@ function finish() {
 
 // Перша помилка в лінії записується одразу, щоб її не можна було обійти виходом.
 function miss() {
-  if (!S.missed) rec(S.item.id).total++;
+  if (!S.missed && !S.shown) rec(S.item.id).total++;
+  if (!S.missed) Srs.mark(rec(home(S.item, S.ply)), S.ply, false);
   S.missed = true;
   if (!S.failed) { S.failed = true; Srs.record(rec(S.item.id), false, Srs.today()); }
   save();
@@ -155,10 +185,17 @@ function play(m) {
   const want = S.mv[S.ply], [san, why] = S.item.moves[S.ply];
   S.sel = null;
   if (m.from === want.from && m.to === want.to) {
-    if (!S.missed) { const r = rec(S.item.id); r.good++; r.total++; }
+    if (!S.missed && !S.shown) {
+      const r = rec(S.item.id); r.good++; r.total++;
+      Srs.mark(rec(home(S.item, S.ply)), S.ply, true);
+    }
     S.note = `<p><span class="good">${label(S.ply)}</span> ${why}</p>`;
-    S.ply++; S.missed = false; S.tried = null;
+    S.ply++; S.missed = S.shown = false; S.tried = null;
     if (finished()) finish(); else reply();
+  } else if (GOOD[path(S.item, S.ply)]?.includes(Chess.san(S.pos[S.ply], m))) {
+    S.shown = true; S.tried = null;
+    S.note = `<p><span class="good">${Chess.san(S.pos[S.ply], m)} теж добрий хід</span></p>
+      <p>Це не помилка, але в цій лінії вчимо <b>${san}</b>. ${why}</p><p>Зіграйте ${san}, щоб продовжити.</p>`;
   } else {
     S.tried = m;
     S.note = `<p><span class="bad">Ви відхилилися від лінії</span></p>
@@ -176,7 +213,7 @@ function tap(sq) {
 }
 
 function board() {
-  const pos = S.pos[S.ply], last = S.mv[S.ply - 1], want = S.missed && S.mv[S.ply];
+  const pos = S.pos[S.ply], last = S.mv[S.ply - 1], want = (S.missed || S.shown) && S.mv[S.ply];
   const targets = S.sel === null ? [] : Chess.moves(pos).filter(m => m.from === S.sel).map(m => m.to);
   const order = [...Array(64).keys()];
   if (S.item.opening.side === 'b') order.reverse();
@@ -211,7 +248,7 @@ function draw() {
       : '<button class="btn main" data-act="close">До списку</button>');
   } else {
     note ||= `<p>Ви граєте за ${item.opening.side === 'w' ? 'білих. Зробіть перший хід.' : 'чорних.'}</p>`;
-    buttons = `<button class="btn" data-act="hint"${myTurn() && !S.missed ? '' : ' disabled'}>Підказка</button>`;
+    buttons = `<button class="btn" data-act="hint"${myTurn() && !S.missed && !S.shown ? '' : ' disabled'}>Підказка</button>`;
   }
   // Назва лінії видала б хід суперника, тож у випадкових і повтореннях показуємо її лише в кінці.
   const title = mode === 'practice' && S.from !== 'list' && !end ? item.opening.name : item.name;
@@ -233,8 +270,8 @@ const ACTIONS = {
   practice: id => open(id, 'practice'),
   again: () => open(S.item.id, 'practice', S.from),
   random: id => {
-    const lines = OPENINGS.find(o => o.id === id).lines.filter(l => l.id !== S?.item.id);
-    open(lines[Math.floor(Math.random() * lines.length)].id, 'practice', 'random');
+    const ids = OPENINGS.find(o => o.id === id).lines.map(l => l.id).filter(l => l !== S?.item.id);
+    open(Srs.pick(progress, ids), 'practice', 'random');
   },
   review: () => {
     const [id] = dueNow(S?.item.id);

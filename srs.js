@@ -1,4 +1,5 @@
-// Інтервальне повторення. Запис лінії: box — рівень, due — день повторення, runs — проходжень, good/total — ходи.
+// Інтервальне повторення. Запис лінії: box — рівень, due — день повторення, runs — проходжень, good/total — ходи,
+// weak — { півхід: скільки разів поспіль треба зіграти правильно, щоб хід перестав бути слабким }.
 const Srs = (() => {
   const DAYS = [0, 1, 3, 7, 16, 35];
   const fresh = () => ({ box: 0, due: 0, runs: 0, good: 0, total: 0 });
@@ -21,5 +22,18 @@ const Srs = (() => {
     .filter(id => progress[id]?.runs && progress[id].due <= day)
     .sort((a, b) => (a === last) - (b === last) || progress[a].box - progress[b].box || progress[a].due - progress[b].due);
 
-  return { fresh, today, record, status, due };
+  // Випадковий вибір, у якому слабкі й нові лінії випадають частіше.
+  function pick(progress, ids, rnd = Math.random()) {
+    const w = ids.map(id => progress[id]?.runs ? 5 - Math.min(progress[id].box, 4) : 4);
+    let x = rnd * w.reduce((a, b) => a + b, 0);
+    return ids[w.findIndex(v => (x -= v) < 0)];
+  }
+
+  function mark(r, ply, ok) {
+    const n = (r.weak?.[ply] || 0) + (ok ? -1 : 2);
+    if (n > 0) (r.weak ??= {})[ply] = Math.min(n, 4);
+    else if (r.weak) delete r.weak[ply];
+  }
+
+  return { fresh, today, record, status, due, pick, mark };
 })();
