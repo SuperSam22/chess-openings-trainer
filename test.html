@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="uk"><meta charset="utf-8"><title>Тести тренажера</title>
+<pre id="out">Перевіряю…</pre>
+<script src="chess.js"></script><script src="data.js"></script><script src="srs.js"></script>
+<script>
+const out = document.getElementById('out');
+window.onerror = msg => { out.textContent = 'ПОМИЛКА: ' + msg; };
+const assert = (ok, msg = 'умова не виконана') => { if (!ok) throw new Error(msg); };
+assert.equal = (a, b, msg = '') => assert(a === b, `${msg} отримано ${a}, очікувано ${b}`);
+assert.deepEqual = (a, b) => assert.equal(JSON.stringify(a), JSON.stringify(b));
+
+
+// Правила: кількість позицій збігається з відомими еталонами.
+const perft = (p, n) => n ? Chess.moves(p).reduce((s, m) => s + perft(Chess.make(p, m), n - 1), 0) : 1;
+const fen = (rows, castle) => ({
+  b: [...rows.replace(/\//g, '').replace(/\d/g, d => '.'.repeat(d))], white: true, castle, ep: -1,
+});
+assert.equal(perft(Chess.start(), 3), 8902);
+assert.equal(perft(fen('r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R', 'KQkq'), 3), 97862);
+assert.equal(perft(fen('8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8', ''), 4), 43238);
+assert.equal(perft(fen('rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R', 'KQ'), 3), 62379);
+
+// Дебюти: усі ходи можливі й пояснені, id унікальні, відповідь користувача однозначна.
+const ids = new Set();
+for (const o of OPENINGS) {
+  const answer = {};
+  for (const l of [...o.lines, ...o.traps]) {
+    assert(!ids.has(l.id), l.id); ids.add(l.id);
+    const { pos } = Chess.replay(l.moves.map(m => m[0]));
+    assert(l.moves.every(m => m[1]), l.id);
+    if (l.avoid) continue;
+    l.moves.forEach(([san], i) => {
+      if (i < (l.from || 0) || pos[i].white !== (o.side === 'w')) return;
+      const key = JSON.stringify(pos[i]);
+      assert.equal(answer[key] ??= san, san, `${l.id}: різні відповіді в одній позиції`);
+    });
+    if (l.from) assert.equal(pos[l.from].white, o.side === 'w', l.id);
+  }
+}
+
+// Повторення.
+const r = Srs.fresh();
+Srs.record(r, true, 100); assert.deepEqual([r.box, r.due], [1, 101]);
+Srs.record(r, true, 100); assert.equal(r.box, 1);
+Srs.record(r, true, 101); Srs.record(r, true, 104);
+assert.equal(Srs.status(r), 'known');
+Srs.record(r, false, 105); assert.deepEqual([r.box, r.due, Srs.status(r)], [0, 105, 'learning']);
+const p = { a: { runs: 1, box: 2, due: 5 }, b: { runs: 1, box: 0, due: 5 }, c: { runs: 1, box: 1, due: 9 } };
+assert.deepEqual(Srs.due(p, ['a', 'b', 'c', 'd'], 5), ['b', 'a']);
+assert.deepEqual(Srs.due(p, ['a', 'b', 'c', 'd'], 5, 'b'), ['a', 'b']);
+out.textContent = `OK: ${ids.size} ліній і пасток`;
+</script></html>
