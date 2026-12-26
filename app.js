@@ -73,7 +73,7 @@ const PAGES = {
   },
 
   traps: () => `<h1>Пастки</h1><p class="muted">Типові помилки в дебюті: як покарати за них і як не попастися.</p>` +
-    OPENINGS.map(o => `<h2>${o.name}</h2>` + o.traps.map(t =>
+    OPENINGS.filter(o => o.traps.length).map(o => `<h2>${o.name}</h2>` + o.traps.map(t =>
       row('study', t.id, t.name, t.avoid ? 'Не попадіться самі' : 'Покарайте суперника', t.avoid ? '' : tag(t.id))).join('')).join(''),
 
   stats: () => {
